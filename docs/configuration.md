@@ -52,11 +52,11 @@ Set `provider.auth` to exactly one of the following objects.
 Keep credentials out of JSON. The selected bearer source is read before each
 chunk's provider call and must contain a nonempty token of at most 16,384 UTF-8
 bytes. File input may include a single final LF or CRLF within this limit.
-Environment input is exact, including any newline. Surrounding whitespace and
-ASCII controls are rejected. Supply a valid HTTP bearer token. The environment
-reader rejects U+FFFD because Bun uses it for malformed UTF-8. A missing or
-invalid environment token fails with `configuration_error` before the request
-is sent. There is no lookup of an alternate variable or file.
+Files reject other surrounding whitespace and ASCII controls. Supply the
+environment token exactly, using visible ASCII (0x21 through 0x7E) without
+spaces or a final newline. This prevents header encoding from changing the
+token bytes. A missing or invalid environment token fails with
+`configuration_error` before dispatch. There is no alternate variable or file.
 
 The [environment example](../config.environment.example.json) uses the fixed
 variable. For standalone use, set it for the classifier process at launch.
@@ -66,8 +66,10 @@ With Content Redactor, install the updated classifier first. Then configure
 name only for classifier invocations. Its delivery limit is **8,192 bytes**.
 Keep `enabled = true` under `[policy.classifier]` in TOML policy. Restart Redactor
 when its selector or launcher value changes. Verify a real classifier call with
-`policy test --with-classifier` before rollout, especially if `on_failure` allows
-native screening to continue after a helper failure.
+`policy test --with-classifier` before rollout. Missing delivery produces a
+helper configuration error and fails screening even with `on_failure = "continue"`.
+If the provider rejects a delivered token, that setting can allow native
+screening to continue.
 
 ## Network and certificates
 

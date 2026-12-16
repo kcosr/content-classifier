@@ -171,10 +171,10 @@ export async function apiKey(c: Config): Promise<string> {
   const auth = c.provider.auth;
   if (auth.kind === "none") return "unused-no-auth";
   if (auth.kind === "bearer_environment") {
-    const key = process.env[providerTokenVariable];
-    // Bun replaces invalid UTF-8 in the process environment with U+FFFD.
-    if (key?.includes("\uFFFD")) throw new Failure("configuration_error");
-    return bearer(key);
+    const key = bearer(process.env[providerTokenVariable]);
+    // Bun rejects or re-encodes non-ASCII header values, including malformed UTF-8.
+    if (/[^\x21-\x7e]/.test(key)) throw new Failure("configuration_error");
+    return key;
   }
   const b = await readableFile(auth.path, maxBearerBytes);
   try {
