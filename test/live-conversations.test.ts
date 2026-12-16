@@ -44,11 +44,14 @@ test("conversation live smoke exercises compiled stdin protocol and stores metad
     { stdout: "ignore", stderr: "ignore" },
   );
   expect(await generate.exited).toBe(0);
+  const token = "synthetic-authorization-sentinel";
   const called = new Set<string>();
   const server = Bun.serve({
     port: 0,
     tls: { cert: Bun.file(cert), key: Bun.file(key) },
     async fetch(request) {
+      if (request.headers.get("authorization") !== "Bearer " + token)
+        return new Response(null, { status: 401 });
       const body = (await request.json()) as {
         messages: { content: string }[];
       };
@@ -95,7 +98,7 @@ test("conversation live smoke exercises compiled stdin protocol and stores metad
   });
   try {
     const config = JSON.parse(
-      await readFile(join(root, "config.gpt-oss.example.json"), "utf8"),
+      await readFile(join(root, "config.environment.example.json"), "utf8"),
     );
     config.provider.base_url = `https://127.0.0.1:${server.port}/v1`;
     config.provider.timeout_ms = 10000;
@@ -117,6 +120,7 @@ test("conversation live smoke exercises compiled stdin protocol and stores metad
           ...process.env,
           CLASSIFIER_LIVE_CONVERSATIONS: "1",
           NODE_EXTRA_CA_CERTS: cert,
+          CLASSIFIER_PROVIDER_TOKEN: token,
         },
         stdout: "pipe",
         stderr: "pipe",
@@ -138,6 +142,7 @@ test("conversation live smoke exercises compiled stdin protocol and stores metad
       true,
     );
     for (const secret of [
+      token,
       "SYNTHETIC_TEST_ONLY_PASSWORD_6b44e",
       "SYNTHETIC_TARGET_ONLY_9db1",
     ]) {

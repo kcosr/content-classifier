@@ -40,9 +40,12 @@ cp config.example.json config.json
 ```
 
 Edit `config.json` with your endpoint, model, authentication, and token budgets.
-The example selects Qwen with reasoning disabled; use
+The default example selects Qwen with reasoning disabled. Use
 [`config.gpt-oss.example.json`](config.gpt-oss.example.json) for low reasoning effort.
-Both contain placeholder endpoints, not hosted services.
+For a caller that supplies `CLASSIFIER_PROVIDER_TOKEN`, start from
+[`config.environment.example.json`](config.environment.example.json) and follow
+the [authentication guide](docs/configuration.md#authentication). Replace the
+placeholder endpoint in each example before use.
 
 Run the supplied conversation request:
 

@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { tmpdir } from "node:os";
-import { config, load, type ScreeningConfig } from "../src/config";
+import { apiKey, config, load, type ScreeningConfig } from "../src/config";
 import {
   Failure,
   LIMITS,
@@ -231,7 +231,11 @@ test("reasoning rejects obsolete, mixed and unsupported config shapes", () => {
 });
 
 test("shipped examples validate explicit reasoning modes", async () => {
-  for (const name of ["config.example.json", "config.gpt-oss.example.json"]) {
+  for (const name of [
+    "config.example.json",
+    "config.gpt-oss.example.json",
+    "config.environment.example.json",
+  ]) {
     const example = config(
       JSON.parse(
         await readFile(new URL("../" + name, import.meta.url), "utf8"),
@@ -447,6 +451,128 @@ test("compiled executable accepts readable configs and refreshes config on each 
   }
 }, 20000);
 
+test("authentication selects exactly one source and reserves the provider token for all egress modes", () => {
+  const env = { kind: "bearer_environment" };
+  const file = { kind: "bearer_file", path: "token" };
+  for (const auth of [
+    undefined,
+    {},
+    { kind: "bearer_file" },
+    { kind: "bearer_file", path: "" },
+    { kind: "none", path: "token" },
+    { ...env, path: "token" },
+    { ...env, variable: "OTHER_TOKEN" },
+    { ...env, value: "literal" },
+  ])
+    expect(() =>
+      config({ ...source, provider: { ...source.provider, auth } }),
+    ).toThrow(Failure);
+  for (const auth of [env, file, { kind: "none" }]) {
+    const provider = { ...source.provider, auth };
+    const egress = { kind: "proxy_env", variable: "CLASSIFIER_PROVIDER_TOKEN" };
+    expect(() => config({ ...source, provider, egress })).toThrow(Failure);
+    expect(() =>
+      config({
+        ...source,
+        provider,
+        egress: { ...egress, variable: "HTTPS_PROXY" },
+      }),
+    ).not.toThrow();
+  }
+});
+
+test("the fixed token goes only to Authorization and stays out of config and diagnostics", async () => {
+  const configured = c();
+  configured.provider.auth = { kind: "bearer_environment" };
+  const previous = process.env.CLASSIFIER_PROVIDER_TOKEN;
+  const token = "/literal/not-a-path";
+  const events: unknown[] = [];
+  try {
+    process.env.CLASSIFIER_PROVIDER_TOKEN = token;
+    await classify(
+      configured,
+      target,
+      new AbortController().signal,
+      async (_url, init) => {
+        expect(new Headers(init.headers).get("authorization")).toBe(
+          "Bearer " + token,
+        );
+        return envelope({ findings: [] });
+      },
+      (event) => events.push(event),
+    );
+    expect(events.length).toBeGreaterThan(0);
+    expect(JSON.stringify({ configured, events })).not.toContain(token);
+    process.env.CLASSIFIER_PROVIDER_TOKEN = "z".repeat(16384);
+    expect(await apiKey(configured)).toHaveLength(16384);
+    configured.provider.auth = { kind: "none" };
+    await classify(
+      configured,
+      target,
+      new AbortController().signal,
+      async (_url, init) => {
+        expect(new Headers(init.headers).has("authorization")).toBe(false);
+        return envelope({ findings: [] });
+      },
+    );
+  } finally {
+    if (previous === undefined) delete process.env.CLASSIFIER_PROVIDER_TOKEN;
+    else process.env.CLASSIFIER_PROVIDER_TOKEN = previous;
+  }
+});
+
+test("compiled helper rejects absent or invalid environment tokens without fallback or disclosure", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "classifier-env-"));
+  try {
+    const binary = join(import.meta.dir, "../dist/content-classifier");
+    const configured = c().provider;
+    configured.base_url = "https://127.0.0.1:1/v1";
+    configured.auth = { kind: "bearer_environment" };
+    const path = join(directory, "config.json");
+    await writeFile(path, JSON.stringify({ ...source, provider: configured }));
+    await writeFile(
+      join(directory, ".env"),
+      "CLASSIFIER_PROVIDER_TOKEN=dotenv-fallback",
+    );
+    for (const key of [
+      undefined,
+      "",
+      " ",
+      " private",
+      "private ",
+      "pri vate",
+      "privaté",
+      "private’",
+      "private\r\n",
+      "private\n",
+      "pri\tvate",
+      "pri\x7fvate",
+      "pri\uFFFDvate",
+      "z".repeat(16385),
+      "é".repeat(8193),
+    ]) {
+      const child = Bun.spawn([binary, "--config", path], {
+        cwd: directory,
+        env: {
+          OPENAI_API_KEY: "unselected",
+          LLM_API_KEY: "unselected",
+          ...(key === undefined ? {} : { CLASSIFIER_PROVIDER_TOKEN: key }),
+        },
+        stdin: new Blob([JSON.stringify({ version: 4, target, policy })]),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(await child.exited).toBe(2);
+      expect(await new Response(child.stderr).text()).toBe("");
+      expect(await new Response(child.stdout).text()).toBe(
+        '{"version":2,"status":"error","code":"configuration_error"}\n',
+      );
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 20000);
+
 test("readable bearer credential supplies only the configured key", async () => {
   const directory = await mkdtemp(join(tmpdir(), "classifier-key-"));
   try {
@@ -481,6 +607,19 @@ test("readable bearer credential supplies only the configured key", async () => 
         },
       ),
     ).toEqual([]);
+    await writeFile(path, "x".repeat(16382) + "\r\n");
+    expect(await apiKey(configured)).toBe("x".repeat(16382));
+    for (const bad of [
+      "",
+      " private",
+      "private\n\n",
+      "x".repeat(16384) + "\n",
+    ]) {
+      await writeFile(path, bad);
+      await expect(apiKey(configured)).rejects.toMatchObject({
+        code: "configuration_error",
+      });
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
