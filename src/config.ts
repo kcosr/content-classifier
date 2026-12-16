@@ -14,6 +14,9 @@ import {
   strictJson,
   string,
 } from "./contract";
+const providerTokenVariable = "CLASSIFIER_PROVIDER_TOKEN";
+const maxBearerBytes = 16 * 1024;
+
 export interface Config {
   version: 3;
   limits: InputLimits;
@@ -22,7 +25,10 @@ export interface Config {
   provider: {
     base_url: string;
     model: string;
-    auth: { kind: "none" } | { kind: "bearer_file"; path: string };
+    auth:
+      | { kind: "none" }
+      | { kind: "bearer_file"; path: string }
+      | { kind: "bearer_environment" };
     timeout_ms: number;
     max_response_bytes: number;
     max_tokens: number;
@@ -83,7 +89,7 @@ export function config(x: unknown): Config {
     if (reasoning.effort !== "low") throw new Failure("configuration_error");
   } else throw new Failure("configuration_error");
   const a = object(p.auth);
-  if (a.kind === "none") keys(a, ["kind"]);
+  if (a.kind === "none" || a.kind === "bearer_environment") keys(a, ["kind"]);
   else if (a.kind === "bearer_file") {
     keys(a, ["kind", "path"]);
     string(a.path, 4096);
@@ -92,7 +98,10 @@ export function config(x: unknown): Config {
   if (e.kind === "direct") keys(e, ["kind"]);
   else if (e.kind === "proxy_env") {
     keys(e, ["kind", "variable"]);
-    if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(string(e.variable, 64)))
+    if (
+      e.variable === providerTokenVariable ||
+      !/^[A-Z][A-Z0-9_]{0,63}$/.test(string(e.variable, 64))
+    )
       throw new Failure("configuration_error");
   } else throw new Failure("configuration_error");
   return c as unknown as Config;
@@ -148,14 +157,28 @@ export async function load(configPath: string): Promise<Config> {
     bytes?.fill(0);
   }
 }
+function bearer(key: string | undefined): string {
+  if (
+    !key ||
+    Buffer.byteLength(key) > maxBearerBytes ||
+    key.trim() !== key ||
+    /[\x00-\x1f\x7f]/.test(key)
+  )
+    throw new Failure("configuration_error");
+  return key;
+}
 export async function apiKey(c: Config): Promise<string> {
-  if (c.provider.auth.kind === "none") return "unused-no-auth";
-  const b = await readableFile(c.provider.auth.path, 16384);
+  const auth = c.provider.auth;
+  if (auth.kind === "none") return "unused-no-auth";
+  if (auth.kind === "bearer_environment") {
+    const key = process.env[providerTokenVariable];
+    // Bun replaces invalid UTF-8 in the process environment with U+FFFD.
+    if (key?.includes("\uFFFD")) throw new Failure("configuration_error");
+    return bearer(key);
+  }
+  const b = await readableFile(auth.path, maxBearerBytes);
   try {
-    const key = decode(b).replace(/\r?\n$/, "");
-    if (!key || key.trim() !== key || /[\x00-\x1f\x7f]/.test(key))
-      throw new Failure("configuration_error");
-    return key;
+    return bearer(decode(b).replace(/\r?\n$/, ""));
   } finally {
     b.fill(0);
   }

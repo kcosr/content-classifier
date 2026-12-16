@@ -28,7 +28,7 @@ The classifier sends one completion per chunk, plus configured correction attemp
 | ----------------------------- | --------------------------------------------------------------------- |
 | `provider.base_url`           | HTTPS URL ending in `/v1`; no URL credentials, query, or fragment     |
 | `provider.model`              | Model identifier understood by your endpoint                          |
-| `provider.auth`               | `{"kind":"none"}` or `{"kind":"bearer_file","path":"/path/to/token"}` |
+| `provider.auth`               | One [authentication](#authentication) selection                      |
 | `provider.reasoning`          | `{"kind":"qwen_disabled"}` or `{"kind":"effort","effort":"low"}`      |
 | `provider.output_format`      | Must be `"json_object"`                                               |
 | `provider.max_tokens`         | Completion token limit, 1–32768                                       |
@@ -36,11 +36,38 @@ The classifier sends one completion per chunk, plus configured correction attemp
 | `provider.timeout_ms`         | Classification deadline, 1–28800000 milliseconds                      |
 | `validation_retries`          | Correction attempts per chunk, 0–3; defaults to 1                     |
 
-Choose the reasoning mode supported by the provider; the classifier does not
-infer it from the model name. Authentication `none` sends no Authorization header.
-A bearer file contains a token, optionally ending with a single LF or CRLF;
-other surrounding whitespace and control characters are rejected. Relative token
-paths resolve from the process working directory.
+Choose the reasoning mode supported by the provider. The classifier does not
+infer it from the model name.
+
+## Authentication
+
+Set `provider.auth` to exactly one of the following objects.
+
+| Selection | Source |
+| --- | --- |
+| `{"kind":"none"}` | Omit the Authorization header. |
+| `{"kind":"bearer_file","path":"/path/to/token"}` | Read a regular file. Relative paths resolve from the working directory. |
+| `{"kind":"bearer_environment"}` | Read `CLASSIFIER_PROVIDER_TOKEN` from the process environment. |
+
+Keep credentials out of JSON. The selected bearer source is read before each
+chunk's provider call and must contain a nonempty token of at most 16,384 UTF-8
+bytes. File input may include a single final LF or CRLF within this limit.
+Environment input is exact, including any newline. Surrounding whitespace and
+ASCII controls are rejected. Supply a valid HTTP bearer token. The environment
+reader rejects U+FFFD because Bun uses it for malformed UTF-8. A missing or
+invalid environment token fails with `configuration_error` before the request
+is sent. There is no lookup of an alternate variable or file.
+
+The [environment example](../config.environment.example.json) uses the fixed
+variable. For standalone use, set it for the classifier process at launch.
+With Content Redactor, install the updated classifier first. Then configure
+`provider_token_env = "LLM_API_KEY"` under Redactor's `[classifier]` and supply
+`LLM_API_KEY` to the Redactor service. Redactor passes the value under the fixed
+name only for classifier invocations. Its delivery limit is **8,192 bytes**.
+Keep `enabled = true` under `[policy.classifier]` in TOML policy. Restart Redactor
+when its selector or launcher value changes. Verify a real classifier call with
+`policy test --with-classifier` before rollout, especially if `on_failure` allows
+native screening to continue after a helper failure.
 
 ## Network and certificates
 
@@ -52,7 +79,8 @@ Use `{"kind":"direct"}` for direct egress. To select a proxy explicitly:
 
 The variable name must be 1–64 characters, start with an uppercase ASCII letter,
 and contain only uppercase ASCII letters, digits, or underscores. Lowercase names
-such as `https_proxy` are rejected.
+such as `https_proxy` are rejected. The name `CLASSIFIER_PROVIDER_TOKEN` is reserved
+for provider authentication and cannot select a proxy in any authentication mode.
 
 The named environment variable must contain an HTTP or HTTPS proxy URL with no
 query, fragment, or path beyond `/`. Redirects from the model endpoint are rejected.
