@@ -9,3 +9,4 @@
   work. Use a different proxy variable if you previously used this reserved
   name. See [authentication](docs/configuration.md#authentication) for the
   Content Redactor rollout and token limits.
+  ([#1](https://github.com/kcosr/content-classifier/pull/1))
